@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>筋トレ記録</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <style>
     input[type=number]::-webkit-inner-spin-button,
     input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
@@ -12,6 +15,12 @@
   </style>
 </head>
 <body class="bg-slate-100 min-h-screen font-sans">
+
+  <!-- Loading overlay -->
+  <div id="loading-overlay" class="fixed inset-0 bg-slate-100 z-[60] flex flex-col items-center justify-center">
+    <div class="w-12 h-12 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin mb-4"></div>
+    <p class="text-sm text-gray-400">データを読み込み中...</p>
+  </div>
 
   <!-- Main content -->
   <div class="max-w-md mx-auto px-4 pt-4 pb-32" id="app"></div>
@@ -124,9 +133,51 @@
     </div>
   </div>
 
+  <!-- ── Graph Modal ── -->
+  <div id="graph-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-end justify-center p-4 sm:items-center">
+    <div class="bg-white rounded-3xl w-full max-w-sm shadow-2xl overflow-hidden" style="max-height:90vh">
+      <div class="px-5 pt-5 pb-3">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-lg font-bold text-gray-800">成長グラフ</h2>
+          <button onclick="closeGraphModal()"
+            class="w-9 h-9 flex items-center justify-center rounded-full bg-gray-100 text-gray-500 text-xl active:bg-gray-200">×</button>
+        </div>
+        <select id="graph-exercise-select" onchange="updateGraph()"
+          class="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm font-semibold text-gray-700 bg-white focus:outline-none focus:border-indigo-400 mb-3">
+        </select>
+        <div class="flex gap-2 mb-2">
+          <button id="tab-1rm" onclick="setGraphType('1rm')"
+            class="flex-1 py-2 rounded-xl text-sm font-semibold transition-colors">1RM推移</button>
+          <button id="tab-volume" onclick="setGraphType('volume')"
+            class="flex-1 py-2 rounded-xl text-sm font-semibold transition-colors">ボリューム推移</button>
+        </div>
+      </div>
+      <div class="px-4 pb-5 overflow-y-auto" style="max-height:55vh">
+        <div style="position:relative;height:260px">
+          <canvas id="graph-canvas"></canvas>
+        </div>
+        <p id="graph-no-data" class="hidden text-center text-sm text-gray-400 py-8">データ不足（2回以上の記録が必要）</p>
+      </div>
+    </div>
+  </div>
+
   <script>
+    // ── Firebase ───────────────────────────────────────────────────────────────
+    const firebaseConfig = {
+      apiKey: "AIzaSyALZhneZxLse8XmL_Z0AjVC_3UdvN6HiYk",
+      authDomain: "workout-tracker-d81c3.firebaseapp.com",
+      databaseURL: "https://workout-tracker-d81c3-default-rtdb.firebaseio.com",
+      projectId: "workout-tracker-d81c3",
+      storageBucket: "workout-tracker-d81c3.firebasestorage.app",
+      messagingSenderId: "1065710184847",
+      appId: "1:1065710184847:web:d3565d9622c4cc8cde43fa"
+    };
+    firebase.initializeApp(firebaseConfig);
+    const fbDb = firebase.database();
+
     // ── Constants ──────────────────────────────────────────────────────────────
-    const TODAY = new Date().toISOString().slice(0, 10); // "2026-04-25"
+    const _d = new Date();
+    const TODAY = `${_d.getFullYear()}-${String(_d.getMonth()+1).padStart(2,'0')}-${String(_d.getDate()).padStart(2,'0')}`;
     const DEFAULT_EXERCISES = ['スクワット', 'ベンチプレス', 'ラットプルダウン', 'ショルダープレス'];
     const DEFAULT_SETS = 3;
 
@@ -195,6 +246,8 @@
 
     function saveHistoryToStorage() {
       localStorage.setItem('workoutHistory', JSON.stringify(workoutHistory));
+      fbDb.ref('workoutHistory').set({ history: JSON.stringify(workoutHistory) })
+        .catch(e => console.warn('Firebase save failed:', e));
     }
 
     function loadCustomExercises() {
@@ -309,16 +362,25 @@
             <h1 class="text-2xl font-bold text-gray-800">筋トレ記録</h1>
             <p class="text-sm text-gray-400 mt-0.5">${todayFormatted}</p>
           </div>
-          <button onclick="openCalendarModal()"
-            class="flex items-center gap-1.5 px-3.5 py-2.5 bg-white border border-gray-200 rounded-2xl text-sm font-semibold text-gray-600 shadow-sm active:bg-gray-50 transition-colors mt-1">
-            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="4" width="18" height="18" rx="2" fill="none"/>
-              <line x1="16" y1="2" x2="16" y2="6"/>
-              <line x1="8" y1="2" x2="8" y2="6"/>
-              <line x1="3" y1="10" x2="21" y2="10"/>
-            </svg>
-            履歴
-          </button>
+          <div class="flex gap-2 mt-1">
+            <button onclick="openGraphModal()"
+              class="flex items-center gap-1.5 px-3 py-2.5 bg-white border border-gray-200 rounded-2xl text-sm font-semibold text-gray-600 shadow-sm active:bg-gray-50 transition-colors">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+              </svg>
+              グラフ
+            </button>
+            <button onclick="openCalendarModal()"
+              class="flex items-center gap-1.5 px-3 py-2.5 bg-white border border-gray-200 rounded-2xl text-sm font-semibold text-gray-600 shadow-sm active:bg-gray-50 transition-colors">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="4" width="18" height="18" rx="2" fill="none"/>
+                <line x1="16" y1="2" x2="16" y2="6"/>
+                <line x1="8" y1="2" x2="8" y2="6"/>
+                <line x1="3" y1="10" x2="21" y2="10"/>
+              </svg>
+              履歴
+            </button>
+          </div>
         </div>
 
         <!-- Status badge -->
@@ -744,9 +806,133 @@
       document.getElementById('result-modal').classList.add('hidden');
     }
 
+    // ── Graph ──────────────────────────────────────────────────────────────────
+    let currentGraphType = '1rm';
+    let chartInstance    = null;
+
+    function openGraphModal() {
+      const allNames = [...new Set(workoutHistory.flatMap(r => (r.exercises || []).map(e => e.name)))];
+      if (allNames.length === 0) {
+        alert('記録がまだありません。トレーニングを保存するとグラフで確認できます。');
+        return;
+      }
+      const sel = document.getElementById('graph-exercise-select');
+      sel.innerHTML = allNames.map(n => `<option value="${n}">${n}</option>`).join('');
+      currentGraphType = '1rm';
+      updateGraphTabs();
+      updateGraph();
+      document.getElementById('graph-modal').classList.remove('hidden');
+    }
+
+    function closeGraphModal() {
+      document.getElementById('graph-modal').classList.add('hidden');
+      if (chartInstance) { chartInstance.destroy(); chartInstance = null; }
+    }
+
+    function setGraphType(type) {
+      currentGraphType = type;
+      updateGraphTabs();
+      updateGraph();
+    }
+
+    function updateGraphTabs() {
+      const on  = 'flex-1 py-2 rounded-xl text-sm font-semibold transition-colors bg-indigo-600 text-white';
+      const off = 'flex-1 py-2 rounded-xl text-sm font-semibold transition-colors bg-gray-100 text-gray-500';
+      document.getElementById('tab-1rm').className    = currentGraphType === '1rm'    ? on : off;
+      document.getElementById('tab-volume').className = currentGraphType === 'volume' ? on : off;
+    }
+
+    function updateGraph() {
+      const exName = document.getElementById('graph-exercise-select').value;
+      if (!exName) return;
+      const points = workoutHistory
+        .filter(r => (r.exercises || []).some(e => e.name === exName))
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map(r => {
+          const ex = (r.exercises || []).find(e => e.name === exName);
+          return {
+            date:   r.date,
+            rm1:    ex.best1rm ?? getBest1RM(ex.sets || []),
+            volume: (ex.sets || []).reduce((s, set) => s + (set.weight || 0) * (set.reps || 0), 0),
+          };
+        });
+      const noData = document.getElementById('graph-no-data');
+      const canvas = document.getElementById('graph-canvas');
+      if (points.length < 2) {
+        noData.classList.remove('hidden');
+        canvas.style.display = 'none';
+        return;
+      }
+      noData.classList.add('hidden');
+      canvas.style.display = 'block';
+      const labels  = points.map(p => { const d = new Date(p.date + 'T00:00:00'); return `${d.getMonth()+1}/${d.getDate()}`; });
+      const data    = points.map(p => currentGraphType === '1rm' ? p.rm1 : Math.round(p.volume * 10) / 10);
+      const yLabel  = currentGraphType === '1rm' ? '1RM (kg)' : 'ボリューム (kg)';
+      if (chartInstance) chartInstance.destroy();
+      chartInstance = new Chart(canvas, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: yLabel,
+            data,
+            borderColor: '#4f46e5',
+            backgroundColor: 'rgba(79,70,229,0.07)',
+            borderWidth: 2.5,
+            pointBackgroundColor: '#4f46e5',
+            pointBorderColor: '#fff',
+            pointBorderWidth: 2,
+            pointRadius: 5,
+            pointHoverRadius: 7,
+            tension: 0.35,
+            fill: true,
+          }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: '#1e1b4b',
+              callbacks: { label: ctx => `${ctx.parsed.y}kg` },
+            },
+          },
+          scales: {
+            y: { beginAtZero: false, grid: { color: 'rgba(0,0,0,0.06)' }, ticks: { font: { size: 11 }, color: '#9ca3af' } },
+            x: { grid: { display: false }, ticks: { font: { size: 11 }, color: '#9ca3af', maxRotation: 45 } },
+          },
+        },
+      });
+    }
+
     // ── Boot ───────────────────────────────────────────────────────────────────
-    initState();
-    render();
+    async function boot() {
+      try {
+        const snap = await fbDb.ref('workoutHistory').once('value');
+        const val  = snap.val();
+        if (val && val.history) {
+          const fbHistory = JSON.parse(val.history);
+          if (Array.isArray(fbHistory) && fbHistory.length > 0) {
+            workoutHistory = fbHistory;
+            localStorage.setItem('workoutHistory', JSON.stringify(fbHistory));
+          }
+        }
+      } catch (e) {
+        console.warn('Firebase load failed, using localStorage:', e);
+      }
+      if (!workoutHistory.length) {
+        workoutHistory = loadHistory();
+        if (workoutHistory.length > 0) {
+          fbDb.ref('workoutHistory').set({ history: JSON.stringify(workoutHistory) })
+            .catch(e => console.warn('Firebase sync failed:', e));
+        }
+      }
+      initState();
+      render();
+      document.getElementById('loading-overlay').classList.add('hidden');
+    }
+    boot();
   </script>
 </body>
 </html>
